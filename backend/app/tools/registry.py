@@ -23,6 +23,10 @@ from app.tools.schemas import (
 )
 
 
+class TransientToolError(Exception):
+    """Raised when a tool experiences a temporary failure eligible for retry."""
+
+
 class ActionDeniedError(AppError):
     """Raised when a proposed or edited action violates the allowlist or policy limits."""
 
@@ -103,7 +107,6 @@ def _send_reply_draft(args: SendReplyDraftInput) -> dict[str, Any]:
 
 
 def _create_ticket(args: CreateTicketInput) -> dict[str, Any]:
-    # Deterministic mock ticket key based on summary length/hash without external calls.
     ticket_num = abs(hash(args.summary)) % 9000 + 1000
     return {
         "executed": True,
@@ -141,11 +144,15 @@ class ToolRegistry:
         *,
         credit_approval_admin_threshold: float = 100.0,
         max_credit_amount: float = 500.0,
+        max_retries: int = 2,
+        sleep_fn: Callable[[float], None] = time.sleep,
         read_only_overrides: dict[str, ToolSpec] | None = None,
         action_overrides: dict[str, ToolSpec] | None = None,
     ) -> None:
         self._credit_approval_admin_threshold = credit_approval_admin_threshold
         self._max_credit_amount = max_credit_amount
+        self._max_retries = max_retries
+        self._sleep = sleep_fn
 
         self._read_only: dict[str, ToolSpec] = {
             ReadOnlyToolName.LOOKUP_CUSTOMER.value: ToolSpec(
@@ -213,6 +220,58 @@ class ToolRegistry:
     def list_action_specs(self) -> list[ToolSpec]:
         return list(self._actions.values())
 
+    def _run_with_retries(
+        self,
+        *,
+        tool_name: str,
+        handler: Callable[[Any], dict[str, Any]],
+        model_input: Any,
+        failure_prefix: str,
+    ) -> ToolExecutionResult:
+        start = time.perf_counter()
+        for attempt_idx in range(self._max_retries + 1):
+            attempt = attempt_idx + 1
+            try:
+                output = handler(model_input)
+                duration_ms = max(0, int((time.perf_counter() - start) * 1000))
+                return ToolExecutionResult(
+                    tool_name=tool_name,
+                    status="success",
+                    output=output,
+                    duration_ms=duration_ms,
+                    attempt=attempt,
+                )
+            except TransientToolError as exc:
+                if attempt_idx < self._max_retries:
+                    self._sleep(0.25 * (2**attempt_idx))
+                    continue
+                duration_ms = max(0, int((time.perf_counter() - start) * 1000))
+                return ToolExecutionResult(
+                    tool_name=tool_name,
+                    status="error",
+                    error_message=str(exc) or f"{failure_prefix} (transient error).",
+                    duration_ms=duration_ms,
+                    attempt=attempt,
+                )
+            except Exception as exc:
+                duration_ms = max(0, int((time.perf_counter() - start) * 1000))
+                return ToolExecutionResult(
+                    tool_name=tool_name,
+                    status="error",
+                    error_message=f"{failure_prefix} ({type(exc).__name__}).",
+                    duration_ms=duration_ms,
+                    attempt=attempt,
+                )
+
+        duration_ms = max(0, int((time.perf_counter() - start) * 1000))
+        return ToolExecutionResult(
+            tool_name=tool_name,
+            status="error",
+            error_message=f"{failure_prefix}.",
+            duration_ms=duration_ms,
+            attempt=self._max_retries + 1,
+        )
+
     def execute_read_only(self, tool_name: str, raw_args: dict[str, Any]) -> ToolExecutionResult:
         """Validate and run an allowlisted read-only tool; deny unknown or side-effect tools."""
         if tool_name in self._actions:
@@ -248,24 +307,11 @@ class ToolRegistry:
                 error_message=_format_validation_error(exc),
             )
 
-        start = time.perf_counter()
-        try:
-            output = spec.handler(validated)
-        except Exception as exc:
-            duration_ms = max(0, int((time.perf_counter() - start) * 1000))
-            return ToolExecutionResult(
-                tool_name=tool_name,
-                status="error",
-                error_message=f"Tool execution failed ({type(exc).__name__}).",
-                duration_ms=duration_ms,
-            )
-
-        duration_ms = max(0, int((time.perf_counter() - start) * 1000))
-        return ToolExecutionResult(
-            tool_name=tool_name,
-            status="success",
-            output=output,
-            duration_ms=duration_ms,
+        return self._run_with_retries(
+            tool_name=spec.name,
+            handler=spec.handler,
+            model_input=validated,
+            failure_prefix="Tool execution failed",
         )
 
     def validate_action(self, action_type: str, raw_args: dict[str, Any]) -> ValidatedAction:
@@ -327,24 +373,11 @@ class ToolRegistry:
         spec = self._actions[validated_action.action_type.value]
         model_input = spec.input_model.model_validate(validated_action.arguments)
 
-        start = time.perf_counter()
-        try:
-            output = spec.handler(model_input)
-        except Exception as exc:
-            duration_ms = max(0, int((time.perf_counter() - start) * 1000))
-            return ToolExecutionResult(
-                tool_name=spec.name,
-                status="error",
-                error_message=f"Action execution failed ({type(exc).__name__}).",
-                duration_ms=duration_ms,
-            )
-
-        duration_ms = max(0, int((time.perf_counter() - start) * 1000))
-        return ToolExecutionResult(
+        return self._run_with_retries(
             tool_name=spec.name,
-            status="success",
-            output=output,
-            duration_ms=duration_ms,
+            handler=spec.handler,
+            model_input=model_input,
+            failure_prefix="Action execution failed",
         )
 
 

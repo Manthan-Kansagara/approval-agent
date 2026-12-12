@@ -116,6 +116,7 @@ class ToolExecutionResult(BaseModel):
     output: dict[str, Any] | None = None
     error_message: str | None = None
     duration_ms: int = 0
+    attempt: int = 1
 
 
 class ValidatedAction(BaseModel):

@@ -70,6 +70,7 @@ def create_run(
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
     llm_client: Annotated[LLMClient, Depends(get_llm_client)],
+    registry: Annotated[ToolRegistry, Depends(get_tool_registry)],
     session_factory: Annotated[Callable[[], Session], Depends(get_session_factory)],
     idempotency_key: Annotated[
         str,
@@ -95,6 +96,7 @@ def create_run(
         session_factory=session_factory,
         llm_client=llm_client,
         settings=settings,
+        registry=registry,
     )
     return RunSummaryResponse.model_validate(run)
 
@@ -174,3 +176,35 @@ def reject_run(
         payload=payload,
     )
     return _build_run_detail(db, run_id, reviewer)
+
+
+@router.post("/{run_id}/retry", response_model=RunDetailResponse)
+def retry_run(
+    run_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
+    reviewer: Annotated[User, Depends(require_reviewer)],
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    llm_client: Annotated[LLMClient, Depends(get_llm_client)],
+    registry: Annotated[ToolRegistry, Depends(get_tool_registry)],
+    session_factory: Annotated[Callable[[], Session], Depends(get_session_factory)],
+) -> RunDetailResponse:
+    """Retry a failed workflow run from pre-approval gathering or approved execution."""
+    run, needs_execution = workflow_service.retry_run(db, run_id=run_id)
+    if needs_execution:
+        execution_service.execute_approved_run(
+            db,
+            run_id=run.id,
+            settings=settings,
+            registry=registry,
+        )
+    else:
+        background_tasks.add_task(
+            workflow_service.process_workflow_run,
+            run.id,
+            session_factory=session_factory,
+            llm_client=llm_client,
+            settings=settings,
+            registry=registry,
+        )
+    return _build_run_detail(db, run.id, reviewer)

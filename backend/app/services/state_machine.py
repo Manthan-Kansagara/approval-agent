@@ -20,7 +20,7 @@ ALLOWED_TRANSITIONS: dict[RunState, frozenset[RunState]] = {
     RunState.AWAITING_APPROVAL: frozenset({RunState.APPROVED, RunState.REJECTED, RunState.FAILED}),
     RunState.APPROVED: frozenset({RunState.EXECUTING, RunState.FAILED}),
     RunState.EXECUTING: frozenset({RunState.COMPLETED, RunState.FAILED}),
-    RunState.FAILED: frozenset({RunState.RECEIVED}),
+    RunState.FAILED: frozenset({RunState.RECEIVED, RunState.APPROVED}),
     RunState.COMPLETED: frozenset(),
     RunState.REJECTED: frozenset(),
     RunState.NEEDS_MANUAL_REVIEW: frozenset(),
@@ -123,7 +123,7 @@ def transition_run_state(
 
     if target_state == RunState.FAILED:
         run.failure_reason = failure_reason
-    elif target_state == RunState.RECEIVED:
+    elif target_state in {RunState.RECEIVED, RunState.APPROVED}:
         # Clear any previous failure reason when a failed run is retried.
         run.failure_reason = None
 

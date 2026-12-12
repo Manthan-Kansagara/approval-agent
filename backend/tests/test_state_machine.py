@@ -53,7 +53,8 @@ def test_rejection_and_manual_review_paths_are_allowed() -> None:
 def test_failed_run_can_retry_to_received() -> None:
     assert can_transition(RunState.EXECUTING, RunState.FAILED) is True
     assert can_transition(RunState.FAILED, RunState.RECEIVED) is True
-    assert allowed_next_states(RunState.FAILED) == frozenset({RunState.RECEIVED})
+    assert can_transition(RunState.FAILED, RunState.APPROVED) is True
+    assert allowed_next_states(RunState.FAILED) == frozenset({RunState.RECEIVED, RunState.APPROVED})
 
 
 @pytest.mark.parametrize(

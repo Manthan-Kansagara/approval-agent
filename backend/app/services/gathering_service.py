@@ -31,6 +31,15 @@ class RecordedToolCall:
     attempt: int = 1
 
 
+class GatheringToolError(Exception):
+    """Raised when a read-only tool exhausts retries so the run transitions to failed."""
+
+    def __init__(self, *, reason: str, tool_calls: list[RecordedToolCall]) -> None:
+        self.reason = reason
+        self.tool_calls = tool_calls
+        super().__init__(reason)
+
+
 @dataclass(frozen=True)
 class GatheringStepResult:
     gathered_context: dict[str, Any]
@@ -111,8 +120,12 @@ def gather_context(
                 status=exec_result.status,
                 error_message=exec_result.error_message,
                 duration_ms=exec_result.duration_ms,
+                attempt=exec_result.attempt,
             )
         )
+        if exec_result.status == "error":
+            reason = exec_result.error_message or f"Tool '{exec_result.tool_name}' failed."
+            raise GatheringToolError(reason=reason, tool_calls=recorded_calls)
         if exec_result.status == "success" and exec_result.output is not None:
             evidence.append(
                 {

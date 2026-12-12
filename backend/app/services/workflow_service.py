@@ -9,17 +9,22 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.logging import get_logger
 from app.llm.base import LLMClient
-from app.models.approval import Approval
-from app.models.execution import Execution
+from app.models.approval import Approval, ApprovalDecision
+from app.models.execution import Execution, ExecutionStatus
 from app.models.run import Run, RunState
 from app.models.tool_call import ToolCall
 from app.models.user import User, UserRole
 from app.schemas.workflow import ClassificationOutput
 from app.services.classification_service import ClassificationFailedError, classify_request
-from app.services.gathering_service import GatheringFailedError, gather_context
+from app.services.gathering_service import (
+    GatheringFailedError,
+    GatheringToolError,
+    RecordedToolCall,
+    gather_context,
+)
 from app.services.proposal_service import ProposalFailedError, propose_action
-from app.services.state_machine import transition_run_state
-from app.tools.registry import build_default_registry
+from app.services.state_machine import transition_run_state, validate_transition
+from app.tools.registry import ToolRegistry, build_default_registry
 
 logger = get_logger("app.workflow")
 
@@ -141,7 +146,35 @@ def get_run_with_related(
     return run, tool_calls, approval, execution
 
 
-def _move_to_manual_review(db: Session, run_id: uuid.UUID, reason: str) -> Run:
+def _persist_tool_calls(
+    db: Session,
+    *,
+    run_id: uuid.UUID,
+    tool_calls: list[RecordedToolCall],
+) -> None:
+    for recorded in tool_calls:
+        db.add(
+            ToolCall(
+                run_id=run_id,
+                tool_name=recorded.tool_name,
+                input=recorded.input,
+                output=recorded.output,
+                status=recorded.status,
+                error_message=recorded.error_message,
+                duration_ms=recorded.duration_ms,
+                attempt=recorded.attempt,
+            )
+        )
+
+
+def _move_to_terminal_outcome(
+    db: Session,
+    *,
+    run_id: uuid.UUID,
+    target_state: RunState,
+    reason: str,
+    tool_calls: list[RecordedToolCall] | None = None,
+) -> Run:
     db.rollback()
     run = db.get(Run, run_id)
     if run is None:
@@ -150,8 +183,10 @@ def _move_to_manual_review(db: Session, run_id: uuid.UUID, reason: str) -> Run:
             code="RUN_NOT_FOUND",
             message="Workflow run not found.",
         )
+    if tool_calls:
+        _persist_tool_calls(db, run_id=run.id, tool_calls=tool_calls)
     run.failure_reason = reason
-    transition_run_state(run, RunState.NEEDS_MANUAL_REVIEW)
+    transition_run_state(run, target_state, failure_reason=reason)
     db.commit()
     db.refresh(run)
     return run
@@ -163,6 +198,7 @@ def advance_run(
     db: Session,
     llm_client: LLMClient,
     settings: Settings,
+    registry: ToolRegistry | None = None,
 ) -> Run:
     """Advance a run step-by-step from its persisted state and pause at awaiting_approval."""
     run = db.get(Run, run_id)
@@ -173,7 +209,7 @@ def advance_run(
             message="Workflow run not found.",
         )
 
-    registry = build_default_registry(settings)
+    active_registry = registry or build_default_registry(settings)
 
     try:
         while run.state in INCOMPLETE_PRE_APPROVAL_STATES:
@@ -207,23 +243,11 @@ def advance_run(
                         run.input_text,
                         classification,
                         llm_client=llm_client,
-                        registry=registry,
+                        registry=active_registry,
                         max_tool_calls=settings.max_tool_calls_per_run,
                         timeout_s=settings.llm_timeout_seconds,
                     )
-                    for recorded in gather_step.tool_calls:
-                        db.add(
-                            ToolCall(
-                                run_id=run.id,
-                                tool_name=recorded.tool_name,
-                                input=recorded.input,
-                                output=recorded.output,
-                                status=recorded.status,
-                                error_message=recorded.error_message,
-                                duration_ms=recorded.duration_ms,
-                                attempt=recorded.attempt,
-                            )
-                        )
+                    _persist_tool_calls(db, run_id=run.id, tool_calls=gather_step.tool_calls)
                     run.gathered_context = gather_step.gathered_context
                     db.commit()
                     db.refresh(run)
@@ -233,7 +257,7 @@ def advance_run(
                     classification,
                     run.gathered_context or {"evidence": []},
                     llm_client=llm_client,
-                    registry=registry,
+                    registry=active_registry,
                     timeout_s=settings.llm_timeout_seconds,
                 )
                 run.proposed_action = proposal_step.proposed_action.model_dump(mode="json")
@@ -247,11 +271,68 @@ def advance_run(
                 db.commit()
                 db.refresh(run)
                 break
+    except GatheringToolError as exc:
+        logger.warning("workflow_tool_failed run_id=%s reason=%s", run_id, exc.reason)
+        return _move_to_terminal_outcome(
+            db,
+            run_id=run_id,
+            target_state=RunState.FAILED,
+            reason=exc.reason,
+            tool_calls=exc.tool_calls,
+        )
     except (ClassificationFailedError, GatheringFailedError, ProposalFailedError) as exc:
         logger.warning("workflow_manual_review run_id=%s reason=%s", run_id, exc.reason)
-        return _move_to_manual_review(db, run_id, exc.reason)
+        return _move_to_terminal_outcome(
+            db,
+            run_id=run_id,
+            target_state=RunState.NEEDS_MANUAL_REVIEW,
+            reason=exc.reason,
+        )
 
     return run
+
+
+def retry_run(
+    db: Session,
+    *,
+    run_id: uuid.UUID,
+) -> tuple[Run, bool]:
+    """Transition a failed run back to received (pre-approval) or approved (post-approval)."""
+    run = db.scalar(select(Run).where(Run.id == run_id).with_for_update())
+    if run is None:
+        raise AppError(
+            status_code=404,
+            code="RUN_NOT_FOUND",
+            message="Workflow run not found.",
+        )
+
+    approval = db.scalar(select(Approval).where(Approval.run_id == run.id))
+    execution = db.scalar(select(Execution).where(Execution.run_id == run.id))
+
+    if approval is not None and approval.decision in {
+        ApprovalDecision.APPROVED.value,
+        ApprovalDecision.EDITED_APPROVED.value,
+    }:
+        validate_transition(run.state, RunState.APPROVED)
+        if execution is not None and execution.status == ExecutionStatus.SUCCEEDED.value:
+            raise AppError(
+                status_code=409,
+                code="ALREADY_EXECUTED",
+                message="Approved action already succeeded for this run.",
+            )
+        transition_run_state(run, RunState.APPROVED)
+        db.commit()
+        db.refresh(run)
+        return run, True
+
+    validate_transition(run.state, RunState.RECEIVED)
+    run.classification = None
+    run.gathered_context = None
+    run.proposed_action = None
+    transition_run_state(run, RunState.RECEIVED)
+    db.commit()
+    db.refresh(run)
+    return run, False
 
 
 def process_workflow_run(
@@ -260,11 +341,18 @@ def process_workflow_run(
     session_factory: Callable[[], Session],
     llm_client: LLMClient,
     settings: Settings,
+    registry: ToolRegistry | None = None,
 ) -> None:
     """Background task entry point advancing a workflow run using an independent DB session."""
     with session_factory() as db:
         try:
-            advance_run(run_id, db=db, llm_client=llm_client, settings=settings)
+            advance_run(
+                run_id,
+                db=db,
+                llm_client=llm_client,
+                settings=settings,
+                registry=registry,
+            )
         except Exception as exc:
             logger.exception(
                 "workflow_unexpected_error run_id=%s err=%s", run_id, type(exc).__name__
@@ -282,6 +370,7 @@ def resume_incomplete_runs(
     db: Session,
     llm_client: LLMClient,
     settings: Settings,
+    registry: ToolRegistry | None = None,
     limit: int = 100,
 ) -> list[Run]:
     """Resume runs left in pre-approval intermediate states after a worker restart."""
@@ -301,6 +390,7 @@ def resume_incomplete_runs(
                 db=db,
                 llm_client=llm_client,
                 settings=settings,
+                registry=registry,
             )
         )
     return resumed

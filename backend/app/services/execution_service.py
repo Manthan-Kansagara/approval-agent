@@ -36,7 +36,7 @@ def execute_approved_run(
         )
 
     existing = db.scalar(select(Execution).where(Execution.run_id == run.id))
-    if existing is not None:
+    if existing is not None and existing.status == ExecutionStatus.SUCCEEDED.value:
         return existing
 
     validate_transition(run.state, RunState.EXECUTING)
@@ -65,7 +65,10 @@ def execute_approved_run(
         )
 
     existing_after_lock = db.scalar(select(Execution).where(Execution.run_id == run.id))
-    if existing_after_lock is not None:
+    if (
+        existing_after_lock is not None
+        and existing_after_lock.status == ExecutionStatus.SUCCEEDED.value
+    ):
         return existing_after_lock
 
     active_registry = registry or build_default_registry(settings)
@@ -74,30 +77,35 @@ def execute_approved_run(
     execution_key = build_execution_key(run.id)
 
     if exec_result.status == "success":
-        execution = Execution(
-            run_id=run.id,
-            action_type=action_type,
-            payload=arguments,
-            execution_key=execution_key,
-            status=ExecutionStatus.SUCCEEDED.value,
-            result=exec_result.output,
-            executed_at=now,
-        )
+        status_value = ExecutionStatus.SUCCEEDED.value
+        result_payload = exec_result.output
         transition_run_state(run, RunState.COMPLETED, completed_at=now)
     else:
         reason = exec_result.error_message or "Approved action execution failed."
+        status_value = ExecutionStatus.FAILED.value
+        result_payload = {"error": reason, "attempt": exec_result.attempt}
+        transition_run_state(run, RunState.FAILED, failure_reason=reason)
+
+    if existing_after_lock is not None:
+        # Retrying a previously failed execution updates the single Execution row in place.
+        existing_after_lock.action_type = action_type
+        existing_after_lock.payload = arguments
+        existing_after_lock.status = status_value
+        existing_after_lock.result = result_payload
+        existing_after_lock.executed_at = now
+        execution = existing_after_lock
+    else:
         execution = Execution(
             run_id=run.id,
             action_type=action_type,
             payload=arguments,
             execution_key=execution_key,
-            status=ExecutionStatus.FAILED.value,
-            result={"error": reason},
+            status=status_value,
+            result=result_payload,
             executed_at=now,
         )
-        transition_run_state(run, RunState.FAILED, failure_reason=reason)
+        db.add(execution)
 
-    db.add(execution)
     try:
         db.commit()
     except IntegrityError:

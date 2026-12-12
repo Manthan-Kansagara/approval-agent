@@ -1,4 +1,10 @@
-from app.tools.registry import ActionDeniedError, ToolRegistry, ToolSpec, build_default_registry
+from app.tools.registry import (
+    ActionDeniedError,
+    ToolRegistry,
+    ToolSpec,
+    TransientToolError,
+    build_default_registry,
+)
 from app.tools.schemas import (
     ActionToolName,
     CheckOrderStatusInput,
@@ -27,6 +33,7 @@ __all__ = [
     "ToolExecutionResult",
     "ToolRegistry",
     "ToolSpec",
+    "TransientToolError",
     "ValidatedAction",
     "build_default_registry",
 ]
