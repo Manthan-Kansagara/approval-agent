@@ -3,18 +3,21 @@ from collections.abc import Callable, Generator
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 import app.models  # noqa: F401
 from app.api.auth import auth_rate_limiter, refresh_rate_limiter
-from app.api.deps import get_session_factory
+from app.api.deps import get_llm_client, get_session_factory
 from app.core.config import Settings, get_settings
 from app.core.security import create_access_token, hash_password
 from app.db.base import Base
 from app.db.session import get_db
+from app.llm.base import LLMResult, LLMUnavailableError, Message
 from app.main import create_app
 from app.models.user import User, UserRole
+from app.schemas.workflow import ClassificationOutput, RequestCategory, RequestUrgency
 
 TEST_DATABASE_URL = os.getenv(
     "TEST_DATABASE_URL",
@@ -74,10 +77,79 @@ def db_session(test_engine: Engine) -> Generator[Session, None, None]:
         connection.close()
 
 
+class FakeLLMClient:
+    """Deterministic in-memory LLM client used in automated tests (no network calls)."""
+
+    def __init__(
+        self,
+        *,
+        canned_payload: BaseModel | None = None,
+        responses: list[BaseModel | Exception] | None = None,
+        fail_with: str | None = None,
+    ) -> None:
+        self.canned_payload: BaseModel = canned_payload or ClassificationOutput(
+            category=RequestCategory.ORDER_ISSUE,
+            urgency=RequestUrgency.MEDIUM,
+            confidence=0.92,
+            rationale="Customer is reporting a delayed order.",
+        )
+        self._responses = list(responses) if responses is not None else []
+        self.fail_with = fail_with
+        self.calls: list[dict[str, object]] = []
+
+    def generate(
+        self,
+        *,
+        system: str,
+        messages: list[Message],
+        response_schema: type[BaseModel] | None = None,
+        timeout_s: float = 30,
+    ) -> LLMResult:
+        self.calls.append(
+            {
+                "system": system,
+                "messages": list(messages),
+                "response_schema": response_schema,
+                "timeout_s": timeout_s,
+            }
+        )
+        if self.fail_with is not None:
+            raise LLMUnavailableError(self.fail_with)
+
+        item = self._responses.pop(0) if self._responses else self.canned_payload
+
+        if isinstance(item, Exception):
+            raise item
+
+        content = item.model_dump_json()
+        try:
+            parsed = (
+                response_schema.model_validate(item.model_dump())
+                if response_schema is not None
+                else None
+            )
+        except ValidationError as exc:
+            raise LLMUnavailableError("LLM output failed schema validation.") from exc
+        return LLMResult(
+            content=content,
+            model="fake-llm",
+            input_tokens=42,
+            output_tokens=18,
+            latency_ms=4.5,
+            parsed=parsed,
+        )
+
+
+@pytest.fixture
+def fake_llm_client() -> FakeLLMClient:
+    return FakeLLMClient()
+
+
 @pytest.fixture
 def client(
     db_session: Session,
     test_settings: Settings,
+    fake_llm_client: FakeLLMClient,
 ) -> Generator[TestClient, None, None]:
     app = create_app(settings=test_settings)
 
@@ -98,7 +170,12 @@ def client(
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_settings] = override_get_settings
+
+    def override_get_llm_client() -> FakeLLMClient:
+        return fake_llm_client
+
     app.dependency_overrides[get_session_factory] = override_get_session_factory
+    app.dependency_overrides[get_llm_client] = override_get_llm_client
     with TestClient(app) as test_client:
         yield test_client
 

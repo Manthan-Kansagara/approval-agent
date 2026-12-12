@@ -10,6 +10,8 @@ from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.core.security import decode_access_token
 from app.db.session import SessionLocal, get_db
+from app.llm.base import LLMClient
+from app.llm.provider import OpenAICompatibleLLMClient
 from app.models.user import User, UserRole
 from app.services.auth_service import get_user_by_id
 
@@ -98,3 +100,12 @@ def require_admin(
 def get_session_factory() -> Callable[[], Session]:
     """Return a factory creating independent DB sessions for background tasks."""
     return SessionLocal
+
+
+def get_llm_client(settings: Annotated[Settings, Depends(get_settings)]) -> LLMClient:
+    """Build the configured chat completion LLM provider."""
+    return OpenAICompatibleLLMClient(
+        base_url=settings.llm_base_url,
+        api_key=settings.llm_api_key,
+        model=settings.llm_model,
+    )
