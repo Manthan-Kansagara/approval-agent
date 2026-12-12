@@ -4,6 +4,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.tools.schemas import ActionToolName
+
 
 class RequestCategory(StrEnum):
     BILLING = "billing"
@@ -70,3 +72,44 @@ class GatheringPlanOutput(BaseModel):
         if len(cleaned) < 3:
             raise ValueError("reasoning must be at least 3 characters.")
         return cleaned
+
+
+class RawProposedActionOutput(BaseModel):
+    """Unvalidated action proposal emitted by the LLM before allowlist/policy checks."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action_type: str = Field(min_length=1, max_length=64)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    rationale: str = Field(min_length=3, max_length=500)
+    evidence_used: list[str] = Field(default_factory=list, max_length=10)
+
+    @field_validator("rationale")
+    @classmethod
+    def clean_rationale(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 3:
+            raise ValueError("rationale must be at least 3 characters.")
+        return cleaned
+
+    @field_validator("evidence_used")
+    @classmethod
+    def clean_evidence_used(cls, items: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in items:
+            stripped = item.strip()
+            if stripped:
+                cleaned.append(stripped[:120])
+        return cleaned
+
+
+class ValidatedProposedAction(BaseModel):
+    """Policy-checked action proposal stored on a run awaiting human approval."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action_type: ActionToolName
+    arguments: dict[str, Any]
+    rationale: str
+    evidence_used: list[str]
+    requires_admin_approval: bool = False
