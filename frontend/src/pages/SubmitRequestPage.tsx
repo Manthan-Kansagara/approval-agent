@@ -14,15 +14,15 @@ const MAX_INPUT_LENGTH = 4000;
 const SAMPLE_PROMPTS = [
   {
     label: "Duplicate charge credit",
-    text: "Customer CUS-1001 reports being charged twice for order ORD-5001 ($45.00) and is asking for a refund credit.",
+    text: "Customer CUST-101 reports being charged twice for order ORD-5001 ($45.00) and is asking for a refund credit.",
   },
   {
     label: "Delayed shipment inquiry",
-    text: "Customer CUS-1002 asks why order ORD-5002 has not shipped yet and wants an update drafted.",
+    text: "Customer CUST-102 asks why order ORD-5002 has not shipped yet and wants an update drafted.",
   },
   {
     label: "High-value refund request",
-    text: "Customer CUS-1003 requests a $150.00 courtesy credit for damaged delivery on order ORD-5003.",
+    text: "Customer CUST-103 requests a $150.00 courtesy credit for damaged delivery on order ORD-5003.",
   },
 ];
 
@@ -176,7 +176,7 @@ export function SubmitRequestPage() {
                 rows={5}
                 value={inputText}
                 onChange={(e) => handleTextChange(e.target.value)}
-                placeholder="Example: Customer CUS-1001 says order ORD-5001 was double-billed $45.00 and requests a credit..."
+                placeholder="Example: Customer CUST-101 says order ORD-5001 was double-billed $45.00 and requests a credit..."
                 aria-invalid={Boolean(validationError)}
                 aria-describedby={validationError ? "request-input-error" : "request-input-help"}
                 className={cx(
@@ -200,7 +200,7 @@ export function SubmitRequestPage() {
                   id="request-input-help"
                   className="mt-1.5 text-xs text-slate-500 dark:text-slate-400"
                 >
-                  Include any mock customer ID (e.g. CUS-1001) or order ID (e.g. ORD-5001) so the
+                  Include any mock customer ID (e.g. CUST-101) or order ID (e.g. ORD-5001) so the
                   agent can look up relevant context.
                 </p>
               )}
