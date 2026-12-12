@@ -18,6 +18,7 @@ from app.db.session import get_db
 from app.llm.base import LLMClient
 from app.models.run import RunState
 from app.models.user import User
+from app.schemas.audit import AuditLogResponse
 from app.schemas.common import PaginatedResponse
 from app.schemas.run import (
     ApprovalResponse,
@@ -29,7 +30,7 @@ from app.schemas.run import (
     RunSummaryResponse,
     ToolCallResponse,
 )
-from app.services import approval_service, execution_service, workflow_service
+from app.services import approval_service, audit_service, execution_service, workflow_service
 from app.tools.registry import ToolRegistry
 
 router = APIRouter(prefix="/runs", tags=["runs"])
@@ -190,7 +191,7 @@ def retry_run(
     session_factory: Annotated[Callable[[], Session], Depends(get_session_factory)],
 ) -> RunDetailResponse:
     """Retry a failed workflow run from pre-approval gathering or approved execution."""
-    run, needs_execution = workflow_service.retry_run(db, run_id=run_id)
+    run, needs_execution = workflow_service.retry_run(db, run_id=run_id, reviewer=reviewer)
     if needs_execution:
         execution_service.execute_approved_run(
             db,
@@ -208,3 +209,27 @@ def retry_run(
             registry=registry,
         )
     return _build_run_detail(db, run.id, reviewer)
+
+
+@router.get("/{run_id}/audit", response_model=PaginatedResponse[AuditLogResponse])
+def get_run_audit(
+    run_id: uuid.UUID,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> PaginatedResponse[AuditLogResponse]:
+    """Return chronological audit trail entries for a specific workflow run."""
+    items, total = audit_service.list_run_audit(
+        db,
+        run_id=run_id,
+        current_user=current_user,
+        limit=limit,
+        offset=offset,
+    )
+    return PaginatedResponse(
+        items=[AuditLogResponse.model_validate(item) for item in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )

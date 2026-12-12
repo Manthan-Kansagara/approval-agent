@@ -8,9 +8,11 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.db.base import utc_now
+from app.models.audit_log import AuditActorType
 from app.models.execution import Execution, ExecutionStatus
 from app.models.run import Run, RunState
-from app.services.state_machine import transition_run_state, validate_transition
+from app.services.audit_service import record_audit_event, transition_and_audit
+from app.services.state_machine import validate_transition
 from app.tools.registry import ToolRegistry, build_default_registry
 
 
@@ -53,7 +55,7 @@ def execute_approved_run(
     arguments: dict[str, Any] = dict(raw_arguments) if isinstance(raw_arguments, dict) else {}
 
     # Persist the executing checkpoint before invoking the side-effect handler.
-    transition_run_state(run, RunState.EXECUTING)
+    transition_and_audit(db, run, RunState.EXECUTING)
     db.commit()
 
     run = db.scalar(select(Run).where(Run.id == run_id).with_for_update())
@@ -79,12 +81,43 @@ def execute_approved_run(
     if exec_result.status == "success":
         status_value = ExecutionStatus.SUCCEEDED.value
         result_payload = exec_result.output
-        transition_run_state(run, RunState.COMPLETED, completed_at=now)
+        record_audit_event(
+            db,
+            run_id=run.id,
+            actor_type=AuditActorType.SYSTEM,
+            event="action_executed",
+            details={
+                "action_type": action_type,
+                "execution_key": execution_key,
+                "status": status_value,
+                "attempt": exec_result.attempt,
+            },
+        )
+        transition_and_audit(db, run, RunState.COMPLETED, completed_at=now)
     else:
         reason = exec_result.error_message or "Approved action execution failed."
         status_value = ExecutionStatus.FAILED.value
         result_payload = {"error": reason, "attempt": exec_result.attempt}
-        transition_run_state(run, RunState.FAILED, failure_reason=reason)
+        record_audit_event(
+            db,
+            run_id=run.id,
+            actor_type=AuditActorType.SYSTEM,
+            event="action_executed",
+            details={
+                "action_type": action_type,
+                "execution_key": execution_key,
+                "status": status_value,
+                "attempt": exec_result.attempt,
+            },
+        )
+        record_audit_event(
+            db,
+            run_id=run.id,
+            actor_type=AuditActorType.SYSTEM,
+            event="run_failed",
+            details={"reason": reason},
+        )
+        transition_and_audit(db, run, RunState.FAILED, failure_reason=reason)
 
     if existing_after_lock is not None:
         # Retrying a previously failed execution updates the single Execution row in place.

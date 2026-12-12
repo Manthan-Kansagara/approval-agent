@@ -121,7 +121,7 @@ def transition_run_state(
     target_state = validate_transition(run.state, target)
     run.state = target_state.value
 
-    if target_state == RunState.FAILED:
+    if target_state in {RunState.FAILED, RunState.NEEDS_MANUAL_REVIEW}:
         run.failure_reason = failure_reason
     elif target_state in {RunState.RECEIVED, RunState.APPROVED}:
         # Clear any previous failure reason when a failed run is retried.

@@ -10,11 +10,13 @@ from app.core.errors import AppError
 from app.core.logging import get_logger
 from app.llm.base import LLMClient
 from app.models.approval import Approval, ApprovalDecision
+from app.models.audit_log import AuditActorType
 from app.models.execution import Execution, ExecutionStatus
 from app.models.run import Run, RunState
 from app.models.tool_call import ToolCall
 from app.models.user import User, UserRole
 from app.schemas.workflow import ClassificationOutput
+from app.services.audit_service import record_audit_event, transition_and_audit
 from app.services.classification_service import ClassificationFailedError, classify_request
 from app.services.gathering_service import (
     GatheringFailedError,
@@ -23,7 +25,7 @@ from app.services.gathering_service import (
     gather_context,
 )
 from app.services.proposal_service import ProposalFailedError, propose_action
-from app.services.state_machine import transition_run_state, validate_transition
+from app.services.state_machine import validate_transition
 from app.tools.registry import ToolRegistry, build_default_registry
 
 logger = get_logger("app.workflow")
@@ -69,6 +71,15 @@ def create_or_get_run(
     )
     db.add(run)
     try:
+        db.flush()
+        record_audit_event(
+            db,
+            run_id=run.id,
+            actor_type=AuditActorType.USER,
+            actor_id=requester.id,
+            event="run_created",
+            details={"state": RunState.RECEIVED.value, "idempotency_key": cleaned_key},
+        )
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -165,6 +176,18 @@ def _persist_tool_calls(
                 attempt=recorded.attempt,
             )
         )
+        record_audit_event(
+            db,
+            run_id=run_id,
+            actor_type=AuditActorType.SYSTEM,
+            event="tool_called",
+            details={
+                "tool_name": recorded.tool_name,
+                "status": recorded.status,
+                "attempt": recorded.attempt,
+                "duration_ms": recorded.duration_ms,
+            },
+        )
 
 
 def _move_to_terminal_outcome(
@@ -185,8 +208,15 @@ def _move_to_terminal_outcome(
         )
     if tool_calls:
         _persist_tool_calls(db, run_id=run.id, tool_calls=tool_calls)
-    run.failure_reason = reason
-    transition_run_state(run, target_state, failure_reason=reason)
+    event_name = "run_failed" if target_state == RunState.FAILED else "run_manual_review_required"
+    record_audit_event(
+        db,
+        run_id=run.id,
+        actor_type=AuditActorType.SYSTEM,
+        event=event_name,
+        details={"reason": reason},
+    )
+    transition_and_audit(db, run, target_state, failure_reason=reason)
     db.commit()
     db.refresh(run)
     return run
@@ -220,13 +250,28 @@ def advance_run(
                     timeout_s=settings.llm_timeout_seconds,
                 )
                 run.classification = cls_step.classification.model_dump(mode="json")
-                transition_run_state(run, RunState.CLASSIFIED)
+                record_audit_event(
+                    db,
+                    run_id=run.id,
+                    actor_type=AuditActorType.MODEL,
+                    event="model_classified",
+                    details={
+                        "category": cls_step.classification.category.value,
+                        "urgency": cls_step.classification.urgency.value,
+                        "confidence": cls_step.classification.confidence,
+                        "model": cls_step.model,
+                        "input_tokens": cls_step.input_tokens,
+                        "output_tokens": cls_step.output_tokens,
+                        "latency_ms": cls_step.latency_ms,
+                    },
+                )
+                transition_and_audit(db, run, RunState.CLASSIFIED)
                 db.commit()
                 db.refresh(run)
                 continue
 
             if run.state == RunState.CLASSIFIED.value:
-                transition_run_state(run, RunState.GATHERING)
+                transition_and_audit(db, run, RunState.GATHERING)
                 db.commit()
                 db.refresh(run)
                 continue
@@ -261,13 +306,29 @@ def advance_run(
                     timeout_s=settings.llm_timeout_seconds,
                 )
                 run.proposed_action = proposal_step.proposed_action.model_dump(mode="json")
-                transition_run_state(run, RunState.PROPOSED)
+                record_audit_event(
+                    db,
+                    run_id=run.id,
+                    actor_type=AuditActorType.MODEL,
+                    event="model_proposed",
+                    details={
+                        "action_type": proposal_step.proposed_action.action_type.value,
+                        "requires_admin_approval": (
+                            proposal_step.proposed_action.requires_admin_approval
+                        ),
+                        "model": proposal_step.model,
+                        "input_tokens": proposal_step.input_tokens,
+                        "output_tokens": proposal_step.output_tokens,
+                        "latency_ms": proposal_step.latency_ms,
+                    },
+                )
+                transition_and_audit(db, run, RunState.PROPOSED)
                 db.commit()
                 db.refresh(run)
                 continue
 
             if run.state == RunState.PROPOSED.value:
-                transition_run_state(run, RunState.AWAITING_APPROVAL)
+                transition_and_audit(db, run, RunState.AWAITING_APPROVAL)
                 db.commit()
                 db.refresh(run)
                 break
@@ -296,6 +357,7 @@ def retry_run(
     db: Session,
     *,
     run_id: uuid.UUID,
+    reviewer: User,
 ) -> tuple[Run, bool]:
     """Transition a failed run back to received (pre-approval) or approved (post-approval)."""
     run = db.scalar(select(Run).where(Run.id == run_id).with_for_update())
@@ -320,7 +382,21 @@ def retry_run(
                 code="ALREADY_EXECUTED",
                 message="Approved action already succeeded for this run.",
             )
-        transition_run_state(run, RunState.APPROVED)
+        record_audit_event(
+            db,
+            run_id=run.id,
+            actor_type=AuditActorType.USER,
+            actor_id=reviewer.id,
+            event="run_retried",
+            details={"target_state": RunState.APPROVED.value},
+        )
+        transition_and_audit(
+            db,
+            run,
+            RunState.APPROVED,
+            actor_type=AuditActorType.USER,
+            actor_id=reviewer.id,
+        )
         db.commit()
         db.refresh(run)
         return run, True
@@ -329,7 +405,21 @@ def retry_run(
     run.classification = None
     run.gathered_context = None
     run.proposed_action = None
-    transition_run_state(run, RunState.RECEIVED)
+    record_audit_event(
+        db,
+        run_id=run.id,
+        actor_type=AuditActorType.USER,
+        actor_id=reviewer.id,
+        event="run_retried",
+        details={"target_state": RunState.RECEIVED.value},
+    )
+    transition_and_audit(
+        db,
+        run,
+        RunState.RECEIVED,
+        actor_type=AuditActorType.USER,
+        actor_id=reviewer.id,
+    )
     db.commit()
     db.refresh(run)
     return run, False
@@ -360,8 +450,20 @@ def process_workflow_run(
             db.rollback()
             run = db.get(Run, run_id)
             if run is not None and run.state in INCOMPLETE_PRE_APPROVAL_STATES:
-                run.failure_reason = "Unexpected workflow error; manual review required."
-                transition_run_state(run, RunState.NEEDS_MANUAL_REVIEW)
+                reason = "Unexpected workflow error; manual review required."
+                record_audit_event(
+                    db,
+                    run_id=run.id,
+                    actor_type=AuditActorType.SYSTEM,
+                    event="run_manual_review_required",
+                    details={"reason": reason},
+                )
+                transition_and_audit(
+                    db,
+                    run,
+                    RunState.NEEDS_MANUAL_REVIEW,
+                    failure_reason=reason,
+                )
                 db.commit()
 
 

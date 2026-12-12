@@ -9,10 +9,12 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.db.base import utc_now
 from app.models.approval import Approval, ApprovalDecision
+from app.models.audit_log import AuditActorType
 from app.models.run import Run, RunState
 from app.models.user import User, UserRole
 from app.schemas.run import ApproveRunRequest, RejectRunRequest
-from app.services.state_machine import transition_run_state, validate_transition
+from app.services.audit_service import record_audit_event, transition_and_audit
+from app.services.state_machine import validate_transition
 from app.tools.registry import build_default_registry
 
 
@@ -119,7 +121,6 @@ def approve_run(
 
     now = utc_now()
     run.final_action = final_action_dict
-    transition_run_state(run, RunState.APPROVED)
     db.add(
         Approval(
             run_id=run.id,
@@ -129,6 +130,31 @@ def approve_run(
             edited_action=edited_action_dict,
             decided_at=now,
         )
+    )
+    audit_event = (
+        "run_edited_approved"
+        if decision == ApprovalDecision.EDITED_APPROVED.value
+        else "run_approved"
+    )
+    record_audit_event(
+        db,
+        run_id=run.id,
+        actor_type=AuditActorType.USER,
+        actor_id=reviewer.id,
+        event=audit_event,
+        details={
+            "decision": decision,
+            "action_type": validated.action_type.value,
+            "requires_admin_approval": validated.requires_admin_approval,
+            "has_comment": payload.comment is not None,
+        },
+    )
+    transition_and_audit(
+        db,
+        run,
+        RunState.APPROVED,
+        actor_type=AuditActorType.USER,
+        actor_id=reviewer.id,
     )
 
     try:
@@ -161,7 +187,6 @@ def reject_run(
     )
 
     now = utc_now()
-    transition_run_state(run, RunState.REJECTED, completed_at=now)
     db.add(
         Approval(
             run_id=run.id,
@@ -171,6 +196,22 @@ def reject_run(
             edited_action=None,
             decided_at=now,
         )
+    )
+    record_audit_event(
+        db,
+        run_id=run.id,
+        actor_type=AuditActorType.USER,
+        actor_id=reviewer.id,
+        event="run_rejected",
+        details={"decision": "rejected", "has_comment": payload.comment is not None},
+    )
+    transition_and_audit(
+        db,
+        run,
+        RunState.REJECTED,
+        actor_type=AuditActorType.USER,
+        actor_id=reviewer.id,
+        completed_at=now,
     )
 
     try:
