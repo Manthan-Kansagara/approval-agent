@@ -1,13 +1,22 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
+  approveRunRequest,
   createRunRequest,
   getRunAuditRequest,
   getRunDetailRequest,
+  listAuditEventsRequest,
   listRunsRequest,
+  rejectRunRequest,
+  retryRunRequest,
   type ListRunsParams,
 } from "../api/runs";
-import type { CreateRunInput } from "../api/types";
+import type {
+  ApproveRunInput,
+  CreateRunInput,
+  ListAuditParams,
+  RejectRunInput,
+} from "../api/types";
 import { IN_PROGRESS_STATES } from "../lib/uiUtils";
 import { useAuth } from "./useAuth";
 
@@ -42,6 +51,15 @@ export function useRunAudit(runId: string | undefined, runState?: string) {
   });
 }
 
+export function useAuditEvents(params: ListAuditParams, enabled = true) {
+  const { token } = useAuth();
+  return useQuery({
+    queryKey: ["audit", "list", params],
+    queryFn: () => listAuditEventsRequest(token!, params),
+    enabled: Boolean(token) && enabled,
+  });
+}
+
 export function useCreateRun() {
   const { token } = useAuth();
   const queryClient = useQueryClient();
@@ -56,6 +74,45 @@ export function useCreateRun() {
     }) => createRunRequest(token!, payload, idempotencyKey),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["runs"] });
+    },
+  });
+}
+
+export function useApproveRun(runId: string) {
+  const { token } = useAuth();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (payload: ApproveRunInput) => approveRunRequest(token!, runId, payload),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["runs"] });
+      void queryClient.invalidateQueries({ queryKey: ["audit"] });
+    },
+  });
+}
+
+export function useRejectRun(runId: string) {
+  const { token } = useAuth();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (payload: RejectRunInput) => rejectRunRequest(token!, runId, payload),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["runs"] });
+      void queryClient.invalidateQueries({ queryKey: ["audit"] });
+    },
+  });
+}
+
+export function useRetryRun(runId: string) {
+  const { token } = useAuth();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: () => retryRunRequest(token!, runId),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["runs"] });
+      void queryClient.invalidateQueries({ queryKey: ["audit"] });
     },
   });
 }

@@ -4,10 +4,12 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { ToastProvider } from "./components/ToastProvider";
 import { AuthProvider } from "./hooks/useAuth";
+import { AuditLogPage } from "./pages/AuditLogPage";
 import { LoginPage } from "./pages/LoginPage";
 import { MyRunsPage } from "./pages/MyRunsPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { RegisterPage } from "./pages/RegisterPage";
+import { ReviewQueuePage } from "./pages/ReviewQueuePage";
 import { RunDetailPage } from "./pages/RunDetailPage";
 import { SubmitRequestPage } from "./pages/SubmitRequestPage";
 
@@ -48,6 +50,22 @@ export function AppRoutes() {
         element={
           <ProtectedRoute>
             <RunDetailPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/review"
+        element={
+          <ProtectedRoute allowedRoles={["reviewer", "admin"]}>
+            <ReviewQueuePage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/audit"
+        element={
+          <ProtectedRoute allowedRoles={["admin"]}>
+            <AuditLogPage />
           </ProtectedRoute>
         }
       />
