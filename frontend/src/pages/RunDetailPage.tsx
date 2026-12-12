@@ -12,6 +12,7 @@ import {
   RefreshIcon,
 } from "../components/icons";
 import { Layout } from "../components/Layout";
+import { RunDecisionPanel } from "../components/RunDecisionPanel";
 import { RunStateBadge, ToolStatusBadge } from "../components/StatusBadge";
 import { useRunAudit, useRunDetail } from "../hooks/useRuns";
 import {
@@ -226,6 +227,8 @@ export function RunDetailPage() {
           </section>
 
           <WorkflowProgress run={run} />
+
+          <RunDecisionPanel key={`${run.id}:${run.updated_at}`} run={run} />
 
           <div className="grid gap-6 lg:grid-cols-2">
             <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">

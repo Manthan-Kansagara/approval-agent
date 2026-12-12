@@ -8,6 +8,8 @@ import { Avatar } from "./Avatar";
 import { ThemeToggle } from "./ThemeToggle";
 import {
   ChevronDownIcon,
+  ClipboardCheckIcon,
+  FileTextIcon,
   ListIcon,
   LogOutIcon,
   MenuIcon,
@@ -20,11 +22,14 @@ interface NavItem {
   to: string;
   label: string;
   icon: ComponentType<{ size?: number; className?: string }>;
+  roles?: UserRole[];
 }
 
 const NAV_ITEMS: NavItem[] = [
   { to: "/submit", label: "Submit Request", icon: SendIcon },
   { to: "/runs", label: "My Runs", icon: ListIcon },
+  { to: "/review", label: "Review Queue", icon: ClipboardCheckIcon, roles: ["reviewer", "admin"] },
+  { to: "/audit", label: "Audit Log", icon: FileTextIcon, roles: ["admin"] },
 ];
 
 function Brand() {
@@ -42,6 +47,10 @@ function Brand() {
 
 function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
   const headingId = useId();
+  const { user } = useAuth();
+  const visibleItems = NAV_ITEMS.filter(
+    (item) => !item.roles || (user ? item.roles.includes(user.role) : false),
+  );
   return (
     <nav aria-label="Main navigation" className="flex flex-col gap-4">
       <div>
@@ -52,7 +61,7 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
           Workspace
         </h2>
         <ul aria-labelledby={headingId} className="flex flex-col gap-0.5">
-          {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
+          {visibleItems.map(({ to, label, icon: Icon }) => (
             <li key={to}>
               <NavLink
                 to={to}

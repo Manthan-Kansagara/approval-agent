@@ -145,3 +145,24 @@ export interface AuditLogResponse {
 export interface CreateRunInput {
   input_text: string;
 }
+export interface EditedActionInput {
+  action_type: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface ApproveRunInput {
+  comment?: string | null;
+  edited_action?: EditedActionInput | null;
+}
+
+export interface RejectRunInput {
+  comment?: string | null;
+}
+
+export interface ListAuditParams {
+  run_id?: string;
+  event?: string;
+  actor_type?: AuditActorType | "";
+  limit?: number;
+  offset?: number;
+}

@@ -1,8 +1,11 @@
 import { apiRequest } from "./client";
 import type {
+  ApproveRunInput,
   AuditLogResponse,
   CreateRunInput,
+  ListAuditParams,
   PaginatedResponse,
+  RejectRunInput,
   RunDetailResponse,
   RunState,
   RunSummaryResponse,
@@ -57,6 +60,37 @@ export function getRunDetailRequest(token: string, runId: string): Promise<RunDe
   });
 }
 
+export function approveRunRequest(
+  token: string,
+  runId: string,
+  payload: ApproveRunInput,
+): Promise<RunDetailResponse> {
+  return apiRequest<RunDetailResponse>(`/api/v1/runs/${runId}/approve`, {
+    method: "POST",
+    token,
+    body: payload,
+  });
+}
+
+export function rejectRunRequest(
+  token: string,
+  runId: string,
+  payload: RejectRunInput,
+): Promise<RunDetailResponse> {
+  return apiRequest<RunDetailResponse>(`/api/v1/runs/${runId}/reject`, {
+    method: "POST",
+    token,
+    body: payload,
+  });
+}
+
+export function retryRunRequest(token: string, runId: string): Promise<RunDetailResponse> {
+  return apiRequest<RunDetailResponse>(`/api/v1/runs/${runId}/retry`, {
+    method: "POST",
+    token,
+  });
+}
+
 export function getRunAuditRequest(
   token: string,
   runId: string,
@@ -69,4 +103,31 @@ export function getRunAuditRequest(
       token,
     },
   );
+}
+
+export function listAuditEventsRequest(
+  token: string,
+  params: ListAuditParams = {},
+): Promise<PaginatedResponse<AuditLogResponse>> {
+  const search = new URLSearchParams();
+  if (params.run_id) {
+    search.set("run_id", params.run_id);
+  }
+  if (params.event) {
+    search.set("event", params.event);
+  }
+  if (params.actor_type) {
+    search.set("actor_type", params.actor_type);
+  }
+  if (params.limit !== undefined) {
+    search.set("limit", String(params.limit));
+  }
+  if (params.offset !== undefined) {
+    search.set("offset", String(params.offset));
+  }
+  const qs = search.toString();
+  return apiRequest<PaginatedResponse<AuditLogResponse>>(`/api/v1/audit${qs ? `?${qs}` : ""}`, {
+    method: "GET",
+    token,
+  });
 }
