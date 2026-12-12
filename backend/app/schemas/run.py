@@ -79,3 +79,40 @@ class RunDetailResponse(RunSummaryResponse):
     tool_calls: list[ToolCallResponse] = Field(default_factory=list)
     approval: ApprovalResponse | None = None
     execution: ExecutionResponse | None = None
+
+
+def _clean_optional_comment(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+class EditedActionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action_type: str = Field(min_length=1, max_length=64)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class ApproveRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    comment: str | None = Field(default=None, max_length=1000)
+    edited_action: EditedActionInput | None = None
+
+    @field_validator("comment")
+    @classmethod
+    def normalize_comment(cls, value: str | None) -> str | None:
+        return _clean_optional_comment(value)
+
+
+class RejectRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    comment: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("comment")
+    @classmethod
+    def normalize_comment(cls, value: str | None) -> str | None:
+        return _clean_optional_comment(value)

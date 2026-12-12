@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Response, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_llm_client, get_session_factory
+from app.api.deps import get_current_user, get_llm_client, get_session_factory, require_reviewer
 from app.core.config import Settings, get_settings
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.db.session import get_db
@@ -15,13 +15,15 @@ from app.models.user import User
 from app.schemas.common import PaginatedResponse
 from app.schemas.run import (
     ApprovalResponse,
+    ApproveRunRequest,
     CreateRunRequest,
     ExecutionResponse,
+    RejectRunRequest,
     RunDetailResponse,
     RunSummaryResponse,
     ToolCallResponse,
 )
-from app.services import workflow_service
+from app.services import approval_service, workflow_service
 
 router = APIRouter(prefix="/runs", tags=["runs"])
 
@@ -30,6 +32,22 @@ run_rate_limiter = SlidingWindowRateLimiter(
     max_requests=_initial_settings.run_rate_limit_max_requests,
     window_seconds=_initial_settings.run_rate_limit_window_seconds,
 )
+
+
+def _build_run_detail(db: Session, run_id: uuid.UUID, current_user: User) -> RunDetailResponse:
+    run, tool_calls, approval, execution = workflow_service.get_run_with_related(
+        db,
+        run_id=run_id,
+        current_user=current_user,
+    )
+    base = RunSummaryResponse.model_validate(run).model_dump()
+    return RunDetailResponse(
+        **base,
+        gathered_context=run.gathered_context,
+        tool_calls=[ToolCallResponse.model_validate(tc) for tc in tool_calls],
+        approval=ApprovalResponse.model_validate(approval) if approval is not None else None,
+        execution=ExecutionResponse.model_validate(execution) if execution is not None else None,
+    )
 
 
 @router.post(
@@ -105,16 +123,40 @@ def get_run(
     db: Annotated[Session, Depends(get_db)],
 ) -> RunDetailResponse:
     """Return full run details including tool calls, approval, and execution."""
-    run, tool_calls, approval, execution = workflow_service.get_run_with_related(
+    return _build_run_detail(db, run_id, current_user)
+
+
+@router.post("/{run_id}/approve", response_model=RunDetailResponse)
+def approve_run(
+    run_id: uuid.UUID,
+    payload: ApproveRunRequest,
+    reviewer: Annotated[User, Depends(require_reviewer)],
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> RunDetailResponse:
+    """Approve (or edit and approve) a run waiting for human decision."""
+    approval_service.approve_run(
         db,
         run_id=run_id,
-        current_user=current_user,
+        reviewer=reviewer,
+        payload=payload,
+        settings=settings,
     )
-    base = RunSummaryResponse.model_validate(run).model_dump()
-    return RunDetailResponse(
-        **base,
-        gathered_context=run.gathered_context,
-        tool_calls=[ToolCallResponse.model_validate(tc) for tc in tool_calls],
-        approval=ApprovalResponse.model_validate(approval) if approval is not None else None,
-        execution=ExecutionResponse.model_validate(execution) if execution is not None else None,
+    return _build_run_detail(db, run_id, reviewer)
+
+
+@router.post("/{run_id}/reject", response_model=RunDetailResponse)
+def reject_run(
+    run_id: uuid.UUID,
+    payload: RejectRunRequest,
+    reviewer: Annotated[User, Depends(require_reviewer)],
+    db: Annotated[Session, Depends(get_db)],
+) -> RunDetailResponse:
+    """Reject a run waiting for human decision."""
+    approval_service.reject_run(
+        db,
+        run_id=run_id,
+        reviewer=reviewer,
+        payload=payload,
     )
+    return _build_run_detail(db, run_id, reviewer)
