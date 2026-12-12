@@ -1,6 +1,12 @@
 from dataclasses import dataclass
 
-from app.llm.base import LLMClient, LLMUnavailableError, Message, load_prompt
+from app.llm.base import (
+    LLMClient,
+    LLMUnavailableError,
+    Message,
+    load_prompt,
+    sanitize_untrusted_text,
+)
 from app.schemas.workflow import ClassificationOutput
 
 
@@ -19,12 +25,6 @@ class ClassificationStepResult:
     input_tokens: int | None
     output_tokens: int | None
     latency_ms: float
-
-
-def sanitize_untrusted_text(raw_text: str, *, tag_name: str = "untrusted_request") -> str:
-    """Neutralize closing delimiter tags inside untrusted text before wrapping it."""
-    escaped_close = f"</{tag_name}>"
-    return raw_text.replace(escaped_close, f"&lt;/{tag_name}&gt;")
 
 
 def build_classification_user_message(input_text: str) -> str:

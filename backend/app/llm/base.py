@@ -48,3 +48,9 @@ def load_prompt(filename: str) -> str:
     if path.parent != PROMPTS_DIR.resolve() or not path.is_file():
         raise FileNotFoundError(f"Prompt file not found: {filename}")
     return path.read_text(encoding="utf-8").strip()
+
+
+def sanitize_untrusted_text(raw_text: str, *, tag_name: str = "untrusted_request") -> str:
+    """Neutralize closing delimiter tags inside untrusted text before wrapping it."""
+    escaped_close = f"</{tag_name}>"
+    return raw_text.replace(escaped_close, f"&lt;/{tag_name}&gt;")

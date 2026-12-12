@@ -1,5 +1,6 @@
 import math
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -42,4 +43,30 @@ class ClassificationOutput(BaseModel):
         cleaned = value.strip()
         if len(cleaned) < 3:
             raise ValueError("rationale must be at least 3 characters.")
+        return cleaned
+
+
+class PlannedToolCall(BaseModel):
+    """Single read-only tool call requested by the gathering planner."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tool_name: str = Field(min_length=1, max_length=64)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class GatheringPlanOutput(BaseModel):
+    """Structured gathering plan produced by the LLM."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tool_calls: list[PlannedToolCall] = Field(default_factory=list)
+    reasoning: str = Field(min_length=3, max_length=300)
+
+    @field_validator("reasoning")
+    @classmethod
+    def clean_reasoning(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 3:
+            raise ValueError("reasoning must be at least 3 characters.")
         return cleaned
