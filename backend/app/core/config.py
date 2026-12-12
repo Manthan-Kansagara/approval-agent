@@ -36,6 +36,7 @@ class Settings(BaseSettings):
 
     max_tool_calls_per_run: int = 4
     credit_approval_admin_threshold: float = 100.0
+    max_credit_amount: float = 500.0
 
     auth_rate_limit_max_requests: int = 10
     auth_rate_limit_window_seconds: int = 60
@@ -74,6 +75,13 @@ def validate_startup_settings(settings: Settings) -> None:
         raise RuntimeError("MAX_TOOL_CALLS_PER_RUN must be positive.")
     if settings.credit_approval_admin_threshold < 0:
         raise RuntimeError("CREDIT_APPROVAL_ADMIN_THRESHOLD must be non-negative.")
+    if (
+        settings.max_credit_amount <= 0
+        or settings.max_credit_amount < settings.credit_approval_admin_threshold
+    ):
+        raise RuntimeError(
+            "MAX_CREDIT_AMOUNT must be positive and >= CREDIT_APPROVAL_ADMIN_THRESHOLD."
+        )
     if (
         settings.auth_rate_limit_max_requests <= 0
         or settings.auth_rate_limit_window_seconds <= 0
