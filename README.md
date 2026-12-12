@@ -6,8 +6,8 @@ An AI-assisted operations workflow service that triages incoming customer reques
 
 ## Live Demo
 
-- **Frontend (Vercel):** _Pending live deploy URL_
-- **Backend API & Docs (Render):** _Pending live deploy URL (`/docs`)_
+- **Frontend (Vercel):** https://approval-agent.vercel.app
+- **Backend API & Docs (Render):** https://approval-agent.onrender.com/docs (health check: `https://approval-agent.onrender.com/api/v1/health`)
 - **Note on free-tier hosting:** Free-tier backend containers spin down after inactivity, so the first request after an idle period can take 30–60 seconds to wake up.
 
 ## Key Features
