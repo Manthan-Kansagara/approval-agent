@@ -14,6 +14,7 @@ from app.llm.base import LLMClient
 from app.llm.provider import OpenAICompatibleLLMClient
 from app.models.user import User, UserRole
 from app.services.auth_service import get_user_by_id
+from app.tools.registry import ToolRegistry, build_default_registry
 
 # auto_error=False lets our global AppError handler return a consistent 401 JSON body.
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -109,3 +110,8 @@ def get_llm_client(settings: Annotated[Settings, Depends(get_settings)]) -> LLMC
         api_key=settings.llm_api_key,
         model=settings.llm_model,
     )
+
+
+def get_tool_registry(settings: Annotated[Settings, Depends(get_settings)]) -> ToolRegistry:
+    """Build the configured tool allowlist registry."""
+    return build_default_registry(settings)

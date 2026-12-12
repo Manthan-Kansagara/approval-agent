@@ -5,7 +5,13 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Response, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_llm_client, get_session_factory, require_reviewer
+from app.api.deps import (
+    get_current_user,
+    get_llm_client,
+    get_session_factory,
+    get_tool_registry,
+    require_reviewer,
+)
 from app.core.config import Settings, get_settings
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.db.session import get_db
@@ -23,7 +29,8 @@ from app.schemas.run import (
     RunSummaryResponse,
     ToolCallResponse,
 )
-from app.services import approval_service, workflow_service
+from app.services import approval_service, execution_service, workflow_service
+from app.tools.registry import ToolRegistry
 
 router = APIRouter(prefix="/runs", tags=["runs"])
 
@@ -133,6 +140,7 @@ def approve_run(
     reviewer: Annotated[User, Depends(require_reviewer)],
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
+    registry: Annotated[ToolRegistry, Depends(get_tool_registry)],
 ) -> RunDetailResponse:
     """Approve (or edit and approve) a run waiting for human decision."""
     approval_service.approve_run(
@@ -141,6 +149,12 @@ def approve_run(
         reviewer=reviewer,
         payload=payload,
         settings=settings,
+    )
+    execution_service.execute_approved_run(
+        db,
+        run_id=run_id,
+        settings=settings,
+        registry=registry,
     )
     return _build_run_detail(db, run_id, reviewer)
 

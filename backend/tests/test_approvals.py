@@ -60,7 +60,8 @@ def test_reviewer_can_approve_awaiting_run(
 
     assert resp.status_code == 200
     body = resp.json()
-    assert body["state"] == "approved"
+    assert body["state"] == "completed"
+    assert body["execution"]["status"] == "succeeded"
     assert body["final_action"]["action_type"] == "issue_credit"
     assert body["final_action"]["arguments"] == {"customer_id": "CUST-102", "amount": 25.0}
     assert body["approval"]["decision"] == "approved"
@@ -91,7 +92,8 @@ def test_reviewer_can_edit_and_approve_with_revalidation(
 
     assert resp.status_code == 200
     body = resp.json()
-    assert body["state"] == "approved"
+    assert body["state"] == "completed"
+    assert body["execution"]["status"] == "succeeded"
     assert body["approval"]["decision"] == "edited_approved"
     assert body["approval"]["edited_action"]["arguments"] == {
         "customer_id": "CUST-102",
@@ -249,7 +251,8 @@ def test_credit_above_threshold_requires_admin_approver(
         json={"comment": "Approved high-value credit."},
     )
     assert admin_attempt.status_code == 200
-    assert admin_attempt.json()["state"] == "approved"
+    assert admin_attempt.json()["state"] == "completed"
+    assert admin_attempt.json()["execution"]["status"] == "succeeded"
 
 
 def test_double_decision_invalid_state_unauth_and_not_found(
