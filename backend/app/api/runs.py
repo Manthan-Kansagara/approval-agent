@@ -1,0 +1,120 @@
+import uuid
+from collections.abc import Callable
+from typing import Annotated
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Response, status
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user, get_llm_client, get_session_factory
+from app.core.config import Settings, get_settings
+from app.core.rate_limit import SlidingWindowRateLimiter
+from app.db.session import get_db
+from app.llm.base import LLMClient
+from app.models.run import RunState
+from app.models.user import User
+from app.schemas.common import PaginatedResponse
+from app.schemas.run import (
+    ApprovalResponse,
+    CreateRunRequest,
+    ExecutionResponse,
+    RunDetailResponse,
+    RunSummaryResponse,
+    ToolCallResponse,
+)
+from app.services import workflow_service
+
+router = APIRouter(prefix="/runs", tags=["runs"])
+
+_initial_settings = get_settings()
+run_rate_limiter = SlidingWindowRateLimiter(
+    max_requests=_initial_settings.run_rate_limit_max_requests,
+    window_seconds=_initial_settings.run_rate_limit_window_seconds,
+)
+
+
+@router.post(
+    "",
+    response_model=RunSummaryResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_run(
+    payload: CreateRunRequest,
+    response: Response,
+    background_tasks: BackgroundTasks,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    llm_client: Annotated[LLMClient, Depends(get_llm_client)],
+    session_factory: Annotated[Callable[[], Session], Depends(get_session_factory)],
+    idempotency_key: Annotated[
+        str,
+        Header(alias="Idempotency-Key", min_length=1, max_length=128),
+    ],
+) -> RunSummaryResponse:
+    """Create a workflow run idempotently and start pre-approval steps in the background."""
+    run_rate_limiter.check(f"runs:create:{current_user.id}")
+
+    run, created = workflow_service.create_or_get_run(
+        db,
+        requester=current_user,
+        input_text=payload.input_text,
+        idempotency_key=idempotency_key,
+    )
+    if not created:
+        response.status_code = status.HTTP_200_OK
+        return RunSummaryResponse.model_validate(run)
+
+    background_tasks.add_task(
+        workflow_service.process_workflow_run,
+        run.id,
+        session_factory=session_factory,
+        llm_client=llm_client,
+        settings=settings,
+    )
+    return RunSummaryResponse.model_validate(run)
+
+
+@router.get("", response_model=PaginatedResponse[RunSummaryResponse])
+def list_runs(
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    state: Annotated[RunState | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> PaginatedResponse[RunSummaryResponse]:
+    """List workflow runs (requesters see only their own; reviewers/admins see all)."""
+    items, total = workflow_service.list_runs(
+        db,
+        current_user=current_user,
+        state=state,
+        limit=limit,
+        offset=offset,
+    )
+    return PaginatedResponse(
+        items=[RunSummaryResponse.model_validate(item) for item in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/{run_id}", response_model=RunDetailResponse)
+def get_run(
+    run_id: uuid.UUID,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> RunDetailResponse:
+    """Return full run details including tool calls, approval, and execution."""
+    run, tool_calls, approval, execution = workflow_service.get_run_with_related(
+        db,
+        run_id=run_id,
+        current_user=current_user,
+    )
+    base = RunSummaryResponse.model_validate(run).model_dump()
+    return RunDetailResponse(
+        **base,
+        gathered_context=run.gathered_context,
+        tool_calls=[ToolCallResponse.model_validate(tc) for tc in tool_calls],
+        approval=ApprovalResponse.model_validate(approval) if approval is not None else None,
+        execution=ExecutionResponse.model_validate(execution) if execution is not None else None,
+    )
