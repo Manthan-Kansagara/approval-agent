@@ -1,6 +1,6 @@
 import uuid
 from collections.abc import Callable
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Response, status
 from sqlalchemy.orm import Session
@@ -30,7 +30,13 @@ from app.schemas.run import (
     RunSummaryResponse,
     ToolCallResponse,
 )
-from app.services import approval_service, audit_service, execution_service, workflow_service
+from app.services import (
+    approval_service,
+    audit_service,
+    execution_service,
+    langgraph_workflow,
+    workflow_service,
+)
 from app.tools.registry import ToolRegistry
 
 router = APIRouter(prefix="/runs", tags=["runs"])
@@ -143,9 +149,10 @@ def approve_run(
     reviewer: Annotated[User, Depends(require_reviewer)],
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
+    llm_client: Annotated[LLMClient, Depends(get_llm_client)],
     registry: Annotated[ToolRegistry, Depends(get_tool_registry)],
 ) -> RunDetailResponse:
-    """Approve (or edit and approve) a run waiting for human decision."""
+    """Approve (or edit and approve) a run and resume the LangGraph execution step."""
     approval_service.approve_run(
         db,
         run_id=run_id,
@@ -153,9 +160,14 @@ def approve_run(
         payload=payload,
         settings=settings,
     )
-    execution_service.execute_approved_run(
-        db,
-        run_id=run_id,
+    decision: Literal["approved", "edited_approved"] = (
+        "edited_approved" if payload.edited_action is not None else "approved"
+    )
+    langgraph_workflow.resume_after_decision_graph(
+        run_id,
+        decision=decision,
+        db=db,
+        llm_client=llm_client,
         settings=settings,
         registry=registry,
     )
@@ -168,13 +180,24 @@ def reject_run(
     payload: RejectRunRequest,
     reviewer: Annotated[User, Depends(require_reviewer)],
     db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    llm_client: Annotated[LLMClient, Depends(get_llm_client)],
+    registry: Annotated[ToolRegistry, Depends(get_tool_registry)],
 ) -> RunDetailResponse:
-    """Reject a run waiting for human decision."""
+    """Reject a run waiting for human decision and close its LangGraph checkpoint."""
     approval_service.reject_run(
         db,
         run_id=run_id,
         reviewer=reviewer,
         payload=payload,
+    )
+    langgraph_workflow.resume_after_decision_graph(
+        run_id,
+        decision="rejected",
+        db=db,
+        llm_client=llm_client,
+        settings=settings,
+        registry=registry,
     )
     return _build_run_detail(db, run_id, reviewer)
 
