@@ -1,3 +1,6 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -7,11 +10,14 @@ from app.api.health import health_router, root_router
 from app.api.runs import router as runs_router
 from app.core.config import Settings, get_settings, validate_startup_settings
 from app.core.errors import register_exception_handlers
-from app.core.logging import configure_logging, request_logging_middleware
+from app.core.logging import configure_logging, get_logger, request_logging_middleware
 from app.core.security_headers import (
     make_body_size_middleware,
     make_security_headers_middleware,
 )
+from app.services.langgraph_workflow import ensure_postgres_checkpointer_setup
+
+logger = get_logger("app.main")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -20,10 +26,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     configure_logging(app_settings.log_level)
     validate_startup_settings(app_settings)
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if app_settings.app_env.lower() != "test":
+            try:
+                ensure_postgres_checkpointer_setup(app_settings)
+            except Exception as exc:
+                logger.warning("checkpointer_startup_setup_skipped err=%s", type(exc).__name__)
+        yield
+
     application = FastAPI(
         title=app_settings.app_name,
         version=app_settings.app_version,
         debug=app_settings.debug,
+        lifespan=lifespan,
     )
 
     # Middleware registered last runs outermost, so CORS and security headers wrap all responses.

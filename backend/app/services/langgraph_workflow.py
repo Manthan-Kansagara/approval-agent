@@ -59,6 +59,18 @@ def _thread_config(run_id: uuid.UUID | str) -> RunnableConfig:
     return {"configurable": {"thread_id": str(run_id)}}
 
 
+def ensure_postgres_checkpointer_setup(settings: Settings) -> None:
+    """Create LangGraph checkpoint tables/indexes outside any SQLAlchemy transaction."""
+    if settings.langgraph_checkpointer != "postgres":
+        return
+    conninfo = settings.postgres_conninfo
+    if conninfo in _SETUP_DONE_URIS:
+        return
+    with PostgresSaver.from_conn_string(conninfo) as saver:
+        saver.setup()
+        _SETUP_DONE_URIS.add(conninfo)
+
+
 @contextmanager
 def resolve_checkpointer(
     settings: Settings,
@@ -473,15 +485,18 @@ def run_pre_approval_graph(
     checkpointer: BaseCheckpointSaver[Any] | None = None,
 ) -> Run:
     """Invoke the LangGraph state machine from the persisted DB state up to HITL interrupt."""
-    run = db.get(Run, run_id)
-    if run is None:
-        raise AppError(
-            status_code=404,
-            code="RUN_NOT_FOUND",
-            message="Workflow run not found.",
-        )
+    # Close any open transaction before PostgresSaver.setup() runs CREATE INDEX CONCURRENTLY.
+    if db.in_transaction():
+        db.commit()
 
     with resolve_checkpointer(settings, override=checkpointer) as active_checkpointer:
+        run = db.get(Run, run_id)
+        if run is None:
+            raise AppError(
+                status_code=404,
+                code="RUN_NOT_FOUND",
+                message="Workflow run not found.",
+            )
         graph = build_workflow_graph(
             db=db,
             llm_client=llm_client,
@@ -507,6 +522,9 @@ def resume_after_decision_graph(
     checkpointer: BaseCheckpointSaver[Any] | None = None,
 ) -> Run:
     """Resume the paused LangGraph checkpoint after human approval or rejection."""
+    if db.in_transaction():
+        db.commit()
+
     with resolve_checkpointer(settings, override=checkpointer) as active_checkpointer:
         graph = build_workflow_graph(
             db=db,
