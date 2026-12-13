@@ -30,6 +30,7 @@ TEST_DATABASE_URL = os.getenv(
 def test_settings() -> Settings:
     return Settings(
         app_env="test",
+        langgraph_checkpointer="memory",
         debug=False,
         database_url=TEST_DATABASE_URL,
         jwt_secret="test-only-jwt-secret-minimum-32-bytes-long",

@@ -15,18 +15,13 @@ from app.models.execution import Execution, ExecutionStatus
 from app.models.run import Run, RunState
 from app.models.tool_call import ToolCall
 from app.models.user import User, UserRole
-from app.schemas.workflow import ClassificationOutput
+from app.services import langgraph_workflow
 from app.services.audit_service import record_audit_event, transition_and_audit
-from app.services.classification_service import ClassificationFailedError, classify_request
 from app.services.gathering_service import (
-    GatheringFailedError,
-    GatheringToolError,
     RecordedToolCall,
-    gather_context,
 )
-from app.services.proposal_service import ProposalFailedError, propose_action
 from app.services.state_machine import validate_transition
-from app.tools.registry import ToolRegistry, build_default_registry
+from app.tools.registry import ToolRegistry
 
 logger = get_logger("app.workflow")
 
@@ -230,127 +225,14 @@ def advance_run(
     settings: Settings,
     registry: ToolRegistry | None = None,
 ) -> Run:
-    """Advance a run step-by-step from its persisted state and pause at awaiting_approval."""
-    run = db.get(Run, run_id)
-    if run is None:
-        raise AppError(
-            status_code=404,
-            code="RUN_NOT_FOUND",
-            message="Workflow run not found.",
-        )
-
-    active_registry = registry or build_default_registry(settings)
-
-    try:
-        while run.state in INCOMPLETE_PRE_APPROVAL_STATES:
-            if run.state == RunState.RECEIVED.value:
-                cls_step = classify_request(
-                    run.input_text,
-                    llm_client=llm_client,
-                    timeout_s=settings.llm_timeout_seconds,
-                )
-                run.classification = cls_step.classification.model_dump(mode="json")
-                record_audit_event(
-                    db,
-                    run_id=run.id,
-                    actor_type=AuditActorType.MODEL,
-                    event="model_classified",
-                    details={
-                        "category": cls_step.classification.category.value,
-                        "urgency": cls_step.classification.urgency.value,
-                        "confidence": cls_step.classification.confidence,
-                        "model": cls_step.model,
-                        "input_tokens": cls_step.input_tokens,
-                        "output_tokens": cls_step.output_tokens,
-                        "latency_ms": cls_step.latency_ms,
-                    },
-                )
-                transition_and_audit(db, run, RunState.CLASSIFIED)
-                db.commit()
-                db.refresh(run)
-                continue
-
-            if run.state == RunState.CLASSIFIED.value:
-                transition_and_audit(db, run, RunState.GATHERING)
-                db.commit()
-                db.refresh(run)
-                continue
-
-            if run.state == RunState.GATHERING.value:
-                if run.classification is None:
-                    raise ClassificationFailedError(
-                        "Missing classification; manual review required."
-                    )
-                classification = ClassificationOutput.model_validate(run.classification)
-
-                if run.gathered_context is None:
-                    gather_step = gather_context(
-                        run.input_text,
-                        classification,
-                        llm_client=llm_client,
-                        registry=active_registry,
-                        max_tool_calls=settings.max_tool_calls_per_run,
-                        timeout_s=settings.llm_timeout_seconds,
-                    )
-                    _persist_tool_calls(db, run_id=run.id, tool_calls=gather_step.tool_calls)
-                    run.gathered_context = gather_step.gathered_context
-                    db.commit()
-                    db.refresh(run)
-
-                proposal_step = propose_action(
-                    run.input_text,
-                    classification,
-                    run.gathered_context or {"evidence": []},
-                    llm_client=llm_client,
-                    registry=active_registry,
-                    timeout_s=settings.llm_timeout_seconds,
-                )
-                run.proposed_action = proposal_step.proposed_action.model_dump(mode="json")
-                record_audit_event(
-                    db,
-                    run_id=run.id,
-                    actor_type=AuditActorType.MODEL,
-                    event="model_proposed",
-                    details={
-                        "action_type": proposal_step.proposed_action.action_type.value,
-                        "requires_admin_approval": (
-                            proposal_step.proposed_action.requires_admin_approval
-                        ),
-                        "model": proposal_step.model,
-                        "input_tokens": proposal_step.input_tokens,
-                        "output_tokens": proposal_step.output_tokens,
-                        "latency_ms": proposal_step.latency_ms,
-                    },
-                )
-                transition_and_audit(db, run, RunState.PROPOSED)
-                db.commit()
-                db.refresh(run)
-                continue
-
-            if run.state == RunState.PROPOSED.value:
-                transition_and_audit(db, run, RunState.AWAITING_APPROVAL)
-                db.commit()
-                db.refresh(run)
-                break
-    except GatheringToolError as exc:
-        logger.warning("workflow_tool_failed run_id=%s reason=%s", run_id, exc.reason)
-        return _move_to_terminal_outcome(
-            db,
-            run_id=run_id,
-            target_state=RunState.FAILED,
-            reason=exc.reason,
-            tool_calls=exc.tool_calls,
-        )
-    except (ClassificationFailedError, GatheringFailedError, ProposalFailedError) as exc:
-        logger.warning("workflow_manual_review run_id=%s reason=%s", run_id, exc.reason)
-        return _move_to_terminal_outcome(
-            db,
-            run_id=run_id,
-            target_state=RunState.NEEDS_MANUAL_REVIEW,
-            reason=exc.reason,
-        )
-
-    return run
+    """Advance a run via the LangGraph state machine and pause at awaiting_approval."""
+    return langgraph_workflow.run_pre_approval_graph(
+        run_id,
+        db=db,
+        llm_client=llm_client,
+        settings=settings,
+        registry=registry,
+    )
 
 
 def retry_run(

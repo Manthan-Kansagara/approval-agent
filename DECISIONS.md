@@ -76,3 +76,9 @@
 - **Why:** React state updates asynchronously on the next render, so two rapid clicks inside one frame can otherwise dispatch two POST calls before the button disables visually. Route guards improve UX while backend `Depends(require_reviewer)` / `Depends(require_admin)` remain the true security boundary.
 - **Alternatives considered:** Only setting `disabled={mutation.isPending}` or debouncing click handlers.
 - **Tradeoff:** Slightly more component state logic, cleanly tested with Vitest `dblClick`.
+
+## 14. LangGraph StateGraph & PostgresSaver Checkpointing (Phase 2) vs. Manual Loop
+- **Decision:** Replace the manual `while run.state in ...` loop in `workflow_service.py` with a compiled `LangGraph` `StateGraph` (`classify -> gather -> propose -> human_approval_gate -> execute`), pausing via `interrupt()` and persisting graph checkpoints with `PostgresSaver` (using `InMemorySaver` in savepoint-isolated test fixtures). Keep PostgreSQL `runs`, `approvals`, `executions`, `SELECT ... FOR UPDATE`, and `execution_key` constraints as the source of truth.
+- **Why:** `LangGraph` makes conditional routing, human-in-the-loop pause/resume (`Command(resume=...)`), and crash checkpoint inspection first-class primitives, while keeping all existing relational constraints and non-self-approval guards intact.
+- **Alternatives considered:** Leaving only the manual Python `while` loop (`main` branch preserves this v1 implementation for comparison).
+- **Tradeoff:** Adds `langgraph`, `langgraph-checkpoint-postgres`, and `langchain-core` dependencies plus LangGraph checkpoint tables (`checkpoints`, `checkpoint_blobs`, `checkpoint_writes`), while preserving 100% behavioral parity on all safety tests.

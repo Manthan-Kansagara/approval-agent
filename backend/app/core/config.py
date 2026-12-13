@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_timeout_seconds: float = 30.0
 
+    langgraph_checkpointer: Literal["postgres", "memory"] = "postgres"
+
     max_tool_calls_per_run: int = 4
     credit_approval_admin_threshold: float = 100.0
     max_credit_amount: float = 500.0
@@ -46,6 +48,11 @@ class Settings(BaseSettings):
     run_rate_limit_window_seconds: int = 60
     max_request_body_bytes: int = 65536
     cors_origins: str = "http://localhost:5173"
+
+    @property
+    def postgres_conninfo(self) -> str:
+        """Return a libpq-compatible PostgreSQL URI for LangGraph PostgresSaver."""
+        return self.database_url.replace("postgresql+psycopg://", "postgresql://", 1)
 
     @property
     def cors_origins_list(self) -> list[str]:
