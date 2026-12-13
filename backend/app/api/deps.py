@@ -8,13 +8,16 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
+from app.core.observability import build_tracing_recorder
 from app.core.security import decode_access_token
 from app.db.session import SessionLocal, get_db
 from app.llm.base import LLMClient
 from app.llm.provider import OpenAICompatibleLLMClient
+from app.llm.traced import TracedLLMClient
+from app.mcp.bridge import build_phase2_registry
 from app.models.user import User, UserRole
 from app.services.auth_service import get_user_by_id
-from app.tools.registry import ToolRegistry, build_default_registry
+from app.tools.registry import ToolRegistry
 
 # auto_error=False lets our global AppError handler return a consistent 401 JSON body.
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -104,14 +107,19 @@ def get_session_factory() -> Callable[[], Session]:
 
 
 def get_llm_client(settings: Annotated[Settings, Depends(get_settings)]) -> LLMClient:
-    """Build the configured chat completion LLM provider."""
-    return OpenAICompatibleLLMClient(
+    """Build the configured chat completion LLM provider with optional Langfuse tracing."""
+    provider = OpenAICompatibleLLMClient(
         base_url=settings.llm_base_url,
         api_key=settings.llm_api_key,
         model=settings.llm_model,
     )
+    return TracedLLMClient(
+        provider,
+        tracer=build_tracing_recorder(settings),
+        fallback_model_name=settings.llm_model,
+    )
 
 
 def get_tool_registry(settings: Annotated[Settings, Depends(get_settings)]) -> ToolRegistry:
-    """Build the configured tool allowlist registry."""
-    return build_default_registry(settings)
+    """Build the configured tool allowlist registry (bridged via MCP when enabled)."""
+    return build_phase2_registry(settings, tracer=build_tracing_recorder(settings))
