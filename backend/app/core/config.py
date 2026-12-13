@@ -36,6 +36,15 @@ class Settings(BaseSettings):
 
     langgraph_checkpointer: Literal["postgres", "memory"] = "postgres"
 
+    mcp_enabled: bool = False
+    mcp_server_url: str = "http://localhost:8010/mcp"
+    mcp_timeout_seconds: float = 10.0
+
+    langfuse_enabled: bool = False
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_host: str = "https://cloud.langfuse.com"
+
     max_tool_calls_per_run: int = 4
     credit_approval_admin_threshold: float = 100.0
     max_credit_amount: float = 500.0
@@ -78,6 +87,10 @@ def validate_startup_settings(settings: Settings) -> None:
         raise RuntimeError("DATABASE_URL must be set and non-empty.")
     if not settings.jwt_secret.strip():
         raise RuntimeError("JWT_SECRET must be set and non-empty.")
+    if settings.mcp_timeout_seconds <= 0:
+        raise RuntimeError("MCP_TIMEOUT_SECONDS must be positive.")
+    if settings.mcp_enabled and not settings.mcp_server_url.strip():
+        raise RuntimeError("MCP_SERVER_URL must be set when MCP_ENABLED=true.")
     if settings.max_tool_calls_per_run <= 0:
         raise RuntimeError("MAX_TOOL_CALLS_PER_RUN must be positive.")
     if settings.credit_approval_admin_threshold < 0:
