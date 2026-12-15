@@ -208,7 +208,7 @@ export function SubmitRequestPage() {
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 dark:border-slate-800">
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Idempotency key:{" "}
+                Request reference:{" "}
                 <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-700 dark:bg-slate-800 dark:text-slate-300">
                   {idempotencyKey}
                 </code>

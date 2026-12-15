@@ -13,8 +13,8 @@ const BENEFITS = [
     icon: ClipboardCheckIcon,
   },
   {
-    title: "Idempotent & fully audited",
-    description: "Database constraints prevent double execution while recording every event.",
+    title: "Safe & fully audited",
+    description: "Built-in safeguards prevent duplicate actions while logging every event.",
     icon: LockIcon,
   },
 ];
