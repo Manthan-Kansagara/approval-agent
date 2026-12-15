@@ -8,13 +8,13 @@ An AI-assisted operations workflow service that triages incoming customer reques
 
 - **Frontend (Vercel):** https://approval-agent.vercel.app
 - **Backend API & Docs (Render):** https://approval-agent.onrender.com/docs (health check: `https://approval-agent.onrender.com/api/v1/health`)
-- **Note on free-tier hosting:** Free-tier backend containers spin down after inactivity, so the first request after an idle period can take 30–60 seconds to wake up.
+- **Note on free-tier hosting:** Free-tier backend containers spin down after inactivity, so the first request after an idle period can take 30–60 seconds to wake up. Phase 2 upgrades (LangGraph `PostgresSaver`, MCP client bridge, Langfuse tracing) live on the `phase2` branch and are deployed live in the unified [AI Ops Copilot](https://github.com/Manthan-Kansagara/ai-ops-copilot) platform.
 
 ## Key Features
 
 - **Constrained Workflow State Machine:** 11 explicit states (`received -> classified -> gathering -> proposed -> awaiting_approval -> approved | rejected -> executing -> completed | failed | needs_manual_review`) enforced in one transition table, persisted before and after every step so incomplete runs resume cleanly after restarts.
 - **Bounded Read-Only Gathering:** The model chooses only from allowlisted read-only tools (`lookup_customer`, `search_knowledge_base`, `check_order_status`), capped at `MAX_TOOL_CALLS_PER_RUN=4`. Unknown tools or bad arguments are logged as `denied` and blocked.
-- **Human-in-the-Loop Approval Gate:** All side-effect actions (`send_reply_draft`, `create_ticket`, `issue_credit`) pause at `awaiting_approval` until a `reviewer` or `admin` approves, edits and approves (with re-validation), or rejects. Self-approval is blocked, and `issue_credit` above `$100` requires an `admin`.
+- **Human-in-the-Loop Approval Gate:** All side-effect actions (`send_reply_draft`, `create_ticket`, simulated `issue_credit`) pause at `awaiting_approval` until a `reviewer` or `admin` approves, edits and approves (with re-validation), or rejects. Self-approval is blocked, and simulated credits (`issue_credit`) above `$100` require an `admin`.
 - **Two-Layer Idempotency & Race-Condition Safety:** Run creation requires `Idempotency-Key` (`UNIQUE (requester_id, idempotency_key)`). Execution uses `SELECT ... FOR UPDATE` row locking plus unique constraints on `approvals.run_id`, `executions.run_id`, and `executions.execution_key` alongside a synchronous frontend `useRef` lock to prevent duplicate side effects on double-clicks or concurrent requests.
 - **Resilient Retries & Fallbacks:** Transient tool errors retry with exponential backoff before moving to `failed` (with manual `POST /runs/{id}/retry`); LLM failures route safely to `needs_manual_review` instead of crashing.
 - **Prompt Injection Defenses & Append-Only Audit Log:** Untrusted request text and tool outputs are delimiter-wrapped, schema-validated with Pydantic, and constrained by policy caps. Every step appends an immutable row to `audit_log`.
